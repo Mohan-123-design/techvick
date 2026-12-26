@@ -4,12 +4,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import random
 import string
-from fastapi import APIRouter, HTTPException, Depends, Query, status
+from fastapi import APIRouter, HTTPException, Depends, Query, status, BackgroundTasks
 from typing import Optional
 from bson import ObjectId
 from common.database import Database
 from common.auth import get_current_user, get_optional_user, require_admin
 from common.utils import serialize_doc, serialize_docs, utc_now, build_pagination
+from common.whatsapp_notifier import (
+    build_wa_me_url,
+    format_order_message,
+    send_whatsapp_alert,
+    is_auto_whatsapp_configured,
+)
 from .schemas import OrderCreate, OrderStatusUpdate
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -28,6 +34,7 @@ def generate_order_number():
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_order(
     order: OrderCreate,
+    background_tasks: BackgroundTasks,
     current_user: Optional[dict] = Depends(get_optional_user),
 ):
     """Place a new order (accessible by logged-in customers or guests)."""
@@ -71,9 +78,19 @@ async def create_order(
 
     result = await collection.insert_one(doc)
     doc["_id"] = result.inserted_id
+    serialized = serialize_doc(doc)
+
+    # Queue automatic WhatsApp alert to store number in background
+    wa_message = format_order_message(serialized)
+    wa_url = build_wa_me_url(wa_message)
+    background_tasks.add_task(send_whatsapp_alert, wa_message, "cart_order", serialized)
+
     return {
-        "order": serialize_doc(doc),
+        "order": serialized,
         "order_id": doc["order_number"],
+        "whatsapp_alert_url": wa_url,
+        "whatsapp_auto_enabled": is_auto_whatsapp_configured(),
+        "saved_to_mongodb": bool(getattr(Database, "is_connected", False)),
         "message": "Order placed successfully!",
     }
 

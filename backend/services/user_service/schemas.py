@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from typing import Optional, List
 
 
@@ -38,11 +38,14 @@ class UserResponse(BaseModel):
 
 
 class ContactFormRequest(BaseModel):
-    name: str = Field(..., min_length=2)
-    email: EmailStr
-    phone: Optional[str] = None
-    subject: str = Field(..., min_length=5)
-    message: str = Field(..., min_length=10)
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(..., min_length=1)
+    email: Optional[str] = ""
+    phone: Optional[str] = ""
+    subject: Optional[str] = "general"
+    customSubject: Optional[str] = None
+    message: str = Field(..., min_length=1)
 
 
 class NewsletterSubscribe(BaseModel):

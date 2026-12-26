@@ -2,11 +2,17 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, BackgroundTasks
 from typing import Optional
 from common.database import Database
 from common.auth import hash_password, verify_password, create_access_token, get_current_user, require_admin
 from common.utils import serialize_doc, serialize_docs, utc_now
+from common.whatsapp_notifier import (
+    build_wa_me_url,
+    format_inquiry_message,
+    send_whatsapp_alert,
+    is_auto_whatsapp_configured,
+)
 from .schemas import UserRegister, UserLogin, UserUpdate, ContactFormRequest, NewsletterSubscribe
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
@@ -117,16 +123,42 @@ async def update_profile(
 
 
 @router.post("/contact")
-async def submit_contact(form: ContactFormRequest):
+async def submit_contact(
+    form: ContactFormRequest,
+    background_tasks: BackgroundTasks,
+):
     """Submit a contact form inquiry."""
     collection = Database.get_collection("contact_inquiries")
+    resolved_subject = (
+        (form.customSubject or "").strip()
+        if (form.subject or "").lower() == "other" and form.customSubject
+        else (form.subject or "general")
+    )
     doc = {
-        **form.model_dump(),
+        "name": form.name.strip(),
+        "email": (form.email or "").strip(),
+        "phone": (form.phone or "").strip(),
+        "subject": resolved_subject,
+        "message": form.message.strip(),
         "status": "new",
         "created_at": utc_now(),
     }
-    await collection.insert_one(doc)
-    return {"message": "Thank you for contacting us! We'll get back to you within 24 hours."}
+    result = await collection.insert_one(doc)
+    doc["_id"] = result.inserted_id
+    serialized = serialize_doc(doc)
+
+    # Queue automatic WhatsApp alert to store number in background
+    wa_message = format_inquiry_message(serialized)
+    wa_url = build_wa_me_url(wa_message)
+    background_tasks.add_task(send_whatsapp_alert, wa_message, "contact_inquiry", serialized)
+
+    return {
+        "inquiry": serialized,
+        "whatsapp_alert_url": wa_url,
+        "whatsapp_auto_enabled": is_auto_whatsapp_configured(),
+        "saved_to_mongodb": bool(getattr(Database, "is_connected", False)),
+        "message": "Thank you for contacting us! We'll get back to you within 2 hours.",
+    }
 
 
 @router.post("/newsletter")

@@ -20,6 +20,7 @@ export default function Contact() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [waAlertUrl, setWaAlertUrl] = useState('');
 
   const coverageAreas = [
     'Tatabad & Gandhipuram',
@@ -49,12 +50,19 @@ export default function Contact() {
       const resolvedSubject = formData.subject === 'other'
         ? (formData.customSubject?.trim() || 'Other Inquiry')
         : formData.subject;
-      await usersApi.submitContact({
+      const res = await usersApi.submitContact({
         ...formData,
         subject: resolvedSubject,
       });
+      if (res?.whatsapp_alert_url) {
+        setWaAlertUrl(res.whatsapp_alert_url);
+      }
       setSubmitted(true);
-      toast.success('Your message has been sent to our Tatabad store desk! We will contact you shortly.');
+      if (res?._source === 'mongodb') {
+        toast.success('Inquiry saved & routed to our Tatabad store desk!');
+      } else {
+        toast('Saved locally — tap WhatsApp below to send instantly to 8807023322!', { icon: '⚠️' });
+      }
     } catch (err) {
       toast.error(err.message || 'Failed to send inquiry. Please call our store directly.');
     } finally {
@@ -190,22 +198,24 @@ export default function Contact() {
                 </p>
                 <div className="success-actions">
                   <a
-                    href={`${STORE_INFO.social.whatsapp}?text=Hi%20Techvick,%20I%20just%20submitted%20an%20inquiry%20regarding%20${encodeURIComponent(formData.message)}`}
+                    href={waAlertUrl || `${STORE_INFO.social.whatsapp}?text=Hi%20Techvick,%20I%20just%20submitted%20an%20inquiry%20regarding%20${encodeURIComponent(formData.message)}`}
                     target="_blank"
                     rel="noreferrer"
                     className="btn btn-secondary whatsapp-cta-btn"
                   >
-                    <MessageSquare size={16} /> Chat on WhatsApp Now
+                    <MessageSquare size={16} /> Send on WhatsApp Now (8807023322)
                   </a>
                   <button
                     className="btn btn-outline"
                     onClick={() => {
                       setSubmitted(false);
+                      setWaAlertUrl('');
                       setFormData({
                         name: '',
                         email: '',
                         phone: '',
                         subject: 'general',
+                        customSubject: '',
                         message: '',
                       });
                     }}

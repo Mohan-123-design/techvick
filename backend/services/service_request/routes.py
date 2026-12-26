@@ -4,13 +4,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import random
 import string
-from fastapi import APIRouter, HTTPException, Query, status, Depends
+from fastapi import APIRouter, HTTPException, Query, status, Depends, BackgroundTasks
 from typing import Optional
 from bson import ObjectId
 from pydantic import BaseModel
 from common.database import Database
 from common.auth import require_admin
 from common.utils import serialize_doc, serialize_docs, utc_now, build_pagination, SERVICE_TYPES
+from common.whatsapp_notifier import (
+    build_wa_me_url,
+    format_service_request_message,
+    send_whatsapp_alert,
+    is_auto_whatsapp_configured,
+)
 from .schemas import ServiceRequestCreate, WarrantyCheckRequest, ServiceCatalogCreate, ServiceCatalogUpdate
 
 router = APIRouter(prefix="/api/services", tags=["Service Requests"])
@@ -191,7 +197,10 @@ async def delete_service_catalog_item(
 
 
 @router.post("/request", status_code=status.HTTP_201_CREATED)
-async def create_service_request(request: ServiceRequestCreate):
+async def create_service_request(
+    request: ServiceRequestCreate,
+    background_tasks: BackgroundTasks,
+):
     """Submit a new service request / site visit (accessible by all customers)."""
     collection = Database.get_collection(COLLECTION)
 
@@ -246,10 +255,19 @@ async def create_service_request(request: ServiceRequestCreate):
 
     result = await collection.insert_one(doc)
     doc["_id"] = result.inserted_id
+    serialized = serialize_doc(doc)
+
+    # Queue automatic WhatsApp alert to store number in background
+    wa_message = format_service_request_message(serialized)
+    wa_url = build_wa_me_url(wa_message)
+    background_tasks.add_task(send_whatsapp_alert, wa_message, "service_request", serialized)
 
     return {
-        "service_request": serialize_doc(doc),
+        "service_request": serialized,
         "ticket_number": ticket_num,
+        "whatsapp_alert_url": wa_url,
+        "whatsapp_auto_enabled": is_auto_whatsapp_configured(),
+        "saved_to_mongodb": bool(getattr(Database, "is_connected", False)),
         "message": f"Service request submitted! Your ticket number is {ticket_num}. We'll contact you within 2 hours.",
     }
 

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional, List, Any
 from enum import Enum
 
@@ -13,15 +13,19 @@ class OrderStatus(str, Enum):
 
 
 class OrderItem(BaseModel):
-    product_id: str
+    model_config = ConfigDict(extra="allow")
+
+    product_id: Optional[str] = "item"
     name: Optional[str] = None
     product_name: Optional[str] = None
     quantity: int = Field(default=1, ge=1)
-    price: float = Field(..., ge=0)
+    price: float = Field(default=0, ge=0)
     warranty_months: Optional[int] = 0
 
 
 class OrderCreate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     items: List[OrderItem] = Field(..., min_length=1)
     customer_name: Optional[str] = "Customer"
     customer_phone: Optional[str] = ""

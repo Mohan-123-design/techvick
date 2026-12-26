@@ -6,7 +6,7 @@ import {
   UserCheck, Laptop, Network, Printer, Zap, Database, Cpu, Home,
   Palette, Sliders, CheckCircle2, Check, Sparkles, ArrowRight
 } from 'lucide-react';
-import { productsApi, ordersApi, servicesApi, usersApi } from '../utils/api';
+import { productsApi, ordersApi, servicesApi, usersApi, healthApi } from '../utils/api';
 import { CATEGORIES } from '../constants';
 import { useTheme } from '../context/ThemeContext';
 import toast from 'react-hot-toast';
@@ -49,6 +49,14 @@ export default function AdminDashboard() {
   const [orderStatusFilter, setOrderStatusFilter] = useState('all');
   const [serviceStatusFilter, setServiceStatusFilter] = useState('all');
   const [inquiryStatusFilter, setInquiryStatusFilter] = useState('all');
+
+  // Live MongoDB Atlas Sync Status
+  const [dbStatus, setDbStatus] = useState({
+    reachable: null,
+    database: 'checking',
+    whatsapp_auto_enabled: false,
+    lastSyncedAt: null,
+  });
 
   // Modals
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -124,11 +132,12 @@ export default function AdminDashboard() {
     notes: 'Technician equipped with diagnostics tool and genuine spares.',
   });
 
-  // Fetch all dashboard data
-  const loadDashboardData = async () => {
+  // Fetch all dashboard data directly from MongoDB Atlas backend
+  const loadDashboardData = async (isManualSync = false) => {
     setLoading(true);
     try {
-      const [prodRes, ordRes, srvRes, inqRes, catRes] = await Promise.allSettled([
+      const [healthRes, prodRes, ordRes, srvRes, inqRes, catRes] = await Promise.allSettled([
+        healthApi.check(),
         productsApi.getAll({ limit: 100 }),
         ordersApi.getAllAdmin(),
         servicesApi.getAllAdmin(),
@@ -136,13 +145,36 @@ export default function AdminDashboard() {
         servicesApi.getCatalog({ include_inactive: true }),
       ]);
 
-      if (prodRes.status === 'fulfilled') setProducts(prodRes.value?.products || []);
-      if (ordRes.status === 'fulfilled') setOrders(ordRes.value?.orders || []);
-      if (srvRes.status === 'fulfilled') setServiceRequests(srvRes.value?.service_requests || []);
-      if (inqRes.status === 'fulfilled') setInquiries(inqRes.value?.inquiries || []);
-      if (catRes.status === 'fulfilled') setServicesCatalog(catRes.value?.services || []);
+      const health = healthRes.status === 'fulfilled' ? healthRes.value : { reachable: false, database: 'disconnected', whatsapp_auto_enabled: false };
+      setDbStatus({
+        ...health,
+        lastSyncedAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      });
+
+      const pList = prodRes.status === 'fulfilled' ? (prodRes.value?.products || []) : [];
+      const oList = ordRes.status === 'fulfilled' ? (ordRes.value?.orders || []) : [];
+      const sList = srvRes.status === 'fulfilled' ? (srvRes.value?.service_requests || []) : [];
+      const iList = inqRes.status === 'fulfilled' ? (inqRes.value?.inquiries || []) : [];
+      const cList = catRes.status === 'fulfilled' ? (catRes.value?.services || []) : [];
+
+      if (prodRes.status === 'fulfilled') setProducts(pList);
+      if (ordRes.status === 'fulfilled') setOrders(oList);
+      if (srvRes.status === 'fulfilled') setServiceRequests(sList);
+      if (inqRes.status === 'fulfilled') setInquiries(iList);
+      if (catRes.status === 'fulfilled') setServicesCatalog(cList);
+
+      if (isManualSync) {
+        if (health.reachable && health.database === 'connected') {
+          toast.success(
+            `Synced live from MongoDB Atlas! (${pList.length} products, ${cList.length} services, ${sList.length} tickets, ${oList.length} orders, ${iList.length} enquiries)`
+          );
+        } else {
+          toast.error('Backend/MongoDB unreachable right now — showing local cached data.');
+        }
+      }
     } catch (err) {
       console.error('Failed to load dashboard data', err);
+      if (isManualSync) toast.error('Sync failed: ' + (err.message || 'Check backend connection'));
     } finally {
       setLoading(false);
     }
@@ -694,7 +726,28 @@ export default function AdminDashboard() {
               Dedicated Store Staff Portal: Service Bookings, Customer Inquiries & Quotes, Order Fulfillment, and Real Market Inventory.
             </p>
           </div>
-          <div className="admin-header-actions" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+          <div className="admin-header-actions" style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span
+              className="btn btn-sm"
+              style={{
+                cursor: 'default',
+                pointerEvents: 'none',
+                background: dbStatus.database === 'connected' ? 'rgba(16, 185, 129, 0.15)' : dbStatus.database === 'checking' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                color: dbStatus.database === 'connected' ? '#10b981' : dbStatus.database === 'checking' ? '#3b82f6' : '#ef4444',
+                border: `1px solid ${dbStatus.database === 'connected' ? 'rgba(16, 185, 129, 0.35)' : dbStatus.database === 'checking' ? 'rgba(59, 130, 246, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`,
+                fontWeight: 600,
+              }}
+              title={dbStatus.lastSyncedAt ? `Last checked at ${dbStatus.lastSyncedAt}` : 'Checking MongoDB Atlas connection...'}
+            >
+              <Database size={14} />
+              <span>
+                {dbStatus.database === 'connected'
+                  ? `MongoDB Live${dbStatus.lastSyncedAt ? ` • ${dbStatus.lastSyncedAt}` : ''}`
+                  : dbStatus.database === 'checking'
+                    ? 'Connecting...'
+                    : 'Offline Cache'}
+              </span>
+            </span>
             <button
               className={`btn btn-sm ${activeTab === 'appearance' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setActiveTab('appearance')}
@@ -703,9 +756,14 @@ export default function AdminDashboard() {
               <Palette size={15} />
               <span>UI & Branding</span>
             </button>
-            <button className="btn btn-secondary btn-sm refresh-btn" onClick={loadDashboardData} disabled={loading}>
+            <button
+              className="btn btn-secondary btn-sm refresh-btn"
+              onClick={() => loadDashboardData(true)}
+              disabled={loading}
+              title="Fetch latest live records from MongoDB Atlas"
+            >
               <RefreshCw size={15} className={loading ? 'spin' : ''} />
-              <span>Sync Data</span>
+              <span>{loading ? 'Syncing...' : 'Sync Data'}</span>
             </button>
           </div>
         </div>

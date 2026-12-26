@@ -60,10 +60,10 @@ export default function Cart() {
         customer_phone: customerDetails.phone,
         customer_email: customerDetails.email || '',
         items: cart.map((i) => ({
-          product_id: i._id || i.id,
+          product_id: String(i._id || i.id || i.name || 'item'),
           name: i.name,
-          price: i.price,
-          quantity: i.quantity,
+          price: Number(i.price) || 0,
+          quantity: Number(i.quantity) || 1,
         })),
         fulfillment_type: fulfillmentType,
         delivery_address: fulfillmentType === 'delivery' ? customerDetails.deliveryAddress : 'Tatabad Walk-In Counter',
@@ -74,6 +74,8 @@ export default function Cart() {
       const result = await ordersApi.create(orderPayload);
       setPlacedOrder({
         orderId: result.order_id || 'ORD-' + Math.floor(100000 + Math.random() * 900000),
+        whatsappAlertUrl: result.whatsapp_alert_url || generateWhatsAppUrl(),
+        syncedToDb: result._source === 'mongodb',
         items: [...cart],
         total: finalTotal,
         fulfillmentType,
@@ -81,7 +83,11 @@ export default function Cart() {
       });
       clearCart();
       setCheckoutModalOpen(false);
-      toast.success('Inquiry Sent to Store Person Successfully!');
+      if (result._source === 'mongodb') {
+        toast.success('Inquiry Saved & Sent to Store Person!');
+      } else {
+        toast('Saved locally — tap WhatsApp below to send instantly to 8807023322!', { icon: '⚠️' });
+      }
     } catch (err) {
       toast.error(err.message || 'Failed to submit inquiry');
     } finally {

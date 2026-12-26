@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
   Home, MapPin, CheckCircle2,
-  Shield, Phone, ArrowRight
+  Shield, Phone, ArrowRight, MessageSquare
 } from 'lucide-react';
 import { servicesApi } from '../utils/api';
 import toast from 'react-hot-toast';
@@ -108,11 +108,17 @@ export default function BookService() {
       setBookingConfirmed({
         ticketNumber: result.ticket_number || 'SRV-' + Math.floor(100000 + Math.random() * 900000),
         estimatedCost: 'Free Assessment (Quote on Diagnosis)',
+        whatsappAlertUrl: result.whatsapp_alert_url || `https://wa.me/918807023322?text=${encodeURIComponent(`New Service Request: ${result.ticket_number || ''}\nName: ${formData.customerName}\nPhone: ${formData.customerPhone}\nDevice: ${resolvedDeviceType} ${formData.brand} ${formData.model}\nIssue: ${formData.issueDescription}`)}`,
+        syncedToDb: result._source === 'mongodb',
         ...formData,
         deviceType: resolvedDeviceType,
         issueCategory: resolvedIssueCategory,
       });
-      toast.success('Service Request Booked Successfully!');
+      if (result._source === 'mongodb') {
+        toast.success('Service Request Saved & Store Notified!');
+      } else {
+        toast('Saved locally — tap WhatsApp below to notify store immediately!', { icon: '⚠️' });
+      }
     } catch (err) {
       toast.error(err.message || 'Failed to submit service request. Please try again.');
     } finally {
@@ -185,9 +191,18 @@ export default function BookService() {
               </div>
             </div>
 
-            <div className="confirm-actions">
-              <button
+            <div className="confirm-actions" style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <a
+                href={bookingConfirmed.whatsappAlertUrl}
+                target="_blank"
+                rel="noreferrer"
                 className="btn btn-primary"
+                style={{ background: '#16a34a', borderColor: '#16a34a' }}
+              >
+                <MessageSquare size={16} /> Send Ticket on WhatsApp (8807023322)
+              </a>
+              <button
+                className="btn btn-secondary"
                 onClick={() => {
                   setBookingConfirmed(null);
                   setFormData((prev) => ({

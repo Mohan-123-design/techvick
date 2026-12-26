@@ -65,5 +65,12 @@ class Settings:
     UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "./uploads")
     MAX_FILE_SIZE: int = int(os.getenv("MAX_FILE_SIZE", "5242880"))  # 5MB
 
+    # Automatic WhatsApp Notifications (Store Owner Alerts)
+    STORE_WHATSAPP_PHONE: str = os.getenv("STORE_WHATSAPP_PHONE", "918807023322")
+    CALLMEBOT_API_KEY: str = os.getenv("CALLMEBOT_API_KEY", "")
+    WHATSAPP_CLOUD_TOKEN: str = os.getenv("WHATSAPP_CLOUD_TOKEN", "")
+    WHATSAPP_PHONE_NUMBER_ID: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
+    WHATSAPP_WEBHOOK_URL: str = os.getenv("WHATSAPP_WEBHOOK_URL", "")
+
 
 settings = Settings()

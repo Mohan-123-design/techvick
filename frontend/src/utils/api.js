@@ -16,9 +16,32 @@ import {
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 5000,
+  timeout: 30000, // Allow Render free-tier cold start + Atlas latency
   headers: { "Content-Type": "application/json" },
 });
+
+// Health / Live Sync API
+export const healthApi = {
+  check: async () => {
+    try {
+      const data = await api.get("/health");
+      return {
+        reachable: true,
+        database: data?.database || "unknown",
+        whatsapp_auto_enabled: Boolean(data?.whatsapp_auto_enabled),
+        collections: data?.collections || {},
+      };
+    } catch (err) {
+      return {
+        reachable: false,
+        database: "disconnected",
+        whatsapp_auto_enabled: false,
+        collections: {},
+        error: err.message,
+      };
+    }
+  },
+};
 
 // Request interceptor - attach auth token
 api.interceptors.request.use((config) => {
@@ -59,11 +82,11 @@ export const productsApi = {
   getAll: async (params = {}) => {
     try {
       const data = await api.get("/api/products", { params });
-      if (data && data.products && data.products.length > 0) {
+      if (data && Array.isArray(data.products)) {
         saveLocalProducts(data.products);
-        return data;
+        return { ...data, _source: "mongodb" };
       }
-      throw new Error("Fallback to mock");
+      throw new Error("Invalid products response");
     } catch {
       let filtered = getLocalProducts();
       if (params.category && params.category !== "all") {
@@ -100,6 +123,7 @@ export const productsApi = {
         total: filtered.length,
         page: 1,
         limit: filtered.length,
+        _source: "local_cache",
       };
     }
   },
@@ -331,20 +355,43 @@ export const usersApi = {
 
   submitContact: async (data) => {
     try {
-      return await api.post("/api/users/contact", data);
-    } catch {
+      const res = await api.post("/api/users/contact", data);
+      if (res?.inquiry) {
+        const inquiries = getLocalInquiries();
+        inquiries.unshift(res.inquiry);
+        saveLocalInquiries(inquiries);
+      }
+      return { ...res, _source: "mongodb" };
+    } catch (err) {
+      console.warn("Backend submitContact failed:", err);
+      const msg = [
+        "NEW ENQUIRY — Techvick Computers",
+        `Name: ${data.name || "Customer"}`,
+        `Phone: ${data.phone || "N/A"}`,
+        data.email ? `Email: ${data.email}` : null,
+        `Purpose: ${data.subject || "General"}`,
+        `Message: ${data.message || "-"}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const waUrl = `https://wa.me/918807023322?text=${encodeURIComponent(msg)}`;
       const inquiries = getLocalInquiries();
       const newInq = {
         _id: "inq-" + Date.now(),
         ...data,
         status: "new",
+        _offline: true,
         created_at: new Date().toISOString(),
       };
       inquiries.unshift(newInq);
       saveLocalInquiries(inquiries);
       return {
+        inquiry: newInq,
+        whatsapp_alert_url: waUrl,
+        whatsapp_auto_enabled: false,
+        _source: "local_cache",
         message:
-          "Thank you for contacting us! We'll get back to you within 2 hours.",
+          "Enquiry recorded locally (server waking up). Tap WhatsApp below to send instantly to 8807023322.",
       };
     }
   },
@@ -360,7 +407,12 @@ export const usersApi = {
   // Admin Inquiries Management
   getInquiriesAdmin: async (params = {}) => {
     try {
-      return await api.get("/api/users/inquiries", { params });
+      const data = await api.get("/api/users/inquiries", { params });
+      if (data && Array.isArray(data.inquiries)) {
+        saveLocalInquiries(data.inquiries);
+        return { ...data, _source: "mongodb" };
+      }
+      throw new Error("Invalid inquiries response");
     } catch {
       let inquiries = getLocalInquiries();
       if (params.status && params.status !== "all") {
@@ -374,7 +426,7 @@ export const usersApi = {
             (i.message || "").toLowerCase().includes(q),
         );
       }
-      return { inquiries, total: inquiries.length };
+      return { inquiries, total: inquiries.length, _source: "local_cache" };
     }
   },
 
@@ -438,21 +490,41 @@ export const usersApi = {
 export const ordersApi = {
   create: async (data) => {
     try {
-      return await api.post("/api/orders", data);
-    } catch {
+      const res = await api.post("/api/orders", data);
+      if (res?.order) {
+        const orders = getLocalOrders();
+        orders.unshift(res.order);
+        saveLocalOrders(orders);
+      }
+      return { ...res, _source: "mongodb" };
+    } catch (err) {
+      console.warn("Backend orders create failed:", err);
       const orderId = "TM-2026-X" + Math.floor(10000 + Math.random() * 90000);
+      const itemsText = (data.items || [])
+        .map((i, idx) => `${idx + 1}. ${i.name} (Qty: ${i.quantity}) - ₹${i.price * i.quantity}`)
+        .join("\n");
+      const waMsg = [
+        "NEW CART / ORDER INQUIRY — Techvick Computers",
+        `Ref: ${orderId}`,
+        `Customer: ${data.customer_name || "Customer"}`,
+        `Phone: ${data.customer_phone || "N/A"}`,
+        itemsText,
+        `Total Estimate: ₹${data.total_amount || 0} (Zero Advance)`,
+      ].join("\n");
+      const waUrl = `https://wa.me/918807023322?text=${encodeURIComponent(waMsg)}`;
       const orders = getLocalOrders();
       const newOrder = {
         _id: "ord-" + Date.now(),
         order_number: orderId,
         customer_name: data.customer_name || "Customer",
-        customer_phone: data.customer_phone || "+91 98765 43210",
+        customer_phone: data.customer_phone || "",
         customer_email: data.customer_email || "",
         fulfillment_type: data.fulfillment_type || "pickup",
         shipping_address: data.delivery_address || "In-Store Pickup",
-        payment_method: data.payment_method || "cod",
+        payment_method: data.payment_method || "Consult with Store Person (Zero Advance)",
         total: data.total_amount || 0,
         status: "pending",
+        _offline: true,
         created_at: new Date().toISOString(),
         items: data.items || [],
       };
@@ -462,7 +534,10 @@ export const ordersApi = {
         success: true,
         order_id: orderId,
         order: newOrder,
-        message: "Order placed successfully!",
+        whatsapp_alert_url: waUrl,
+        whatsapp_auto_enabled: false,
+        _source: "local_cache",
+        message: "Order saved locally (server waking up). Please tap WhatsApp below to send instantly.",
       };
     }
   },
@@ -478,7 +553,12 @@ export const ordersApi = {
 
   getAllAdmin: async (params = {}) => {
     try {
-      return await api.get("/api/orders/all", { params });
+      const data = await api.get("/api/orders/all", { params });
+      if (data && Array.isArray(data.orders)) {
+        saveLocalOrders(data.orders);
+        return { ...data, _source: "mongodb" };
+      }
+      throw new Error("Invalid orders response");
     } catch {
       let orders = getLocalOrders();
       if (params.status && params.status !== "all") {
@@ -498,7 +578,7 @@ export const ordersApi = {
             (o.customer_phone || "").toLowerCase().includes(q),
         );
       }
-      return { orders, total: orders.length };
+      return { orders, total: orders.length, _source: "local_cache" };
     }
   },
 
@@ -536,11 +616,11 @@ export const servicesApi = {
   getCatalog: async (params = {}) => {
     try {
       const data = await api.get("/api/services/catalog", { params });
-      if (data && data.services && data.services.length > 0) {
+      if (data && Array.isArray(data.services)) {
         saveLocalServicesCatalog(data.services);
-        return data;
+        return { ...data, _source: "mongodb" };
       }
-      throw new Error("Fallback to local catalog");
+      throw new Error("Invalid services catalog response");
     } catch {
       let catalog = getLocalServicesCatalog();
       if (params.category && params.category !== "all") {
@@ -551,7 +631,7 @@ export const servicesApi = {
       if (!params.include_inactive) {
         catalog = catalog.filter((s) => s.is_active !== false);
       }
-      return { services: catalog, total: catalog.length };
+      return { services: catalog, total: catalog.length, _source: "local_cache" };
     }
   },
 
@@ -676,10 +756,22 @@ export const servicesApi = {
         requests.unshift(created);
         saveLocalServiceRequests(requests);
       }
-      return res;
+      return { ...res, _source: "mongodb" };
     } catch (err) {
       console.warn("Backend create service request failed, saving locally:", err);
       const ticketId = "SRV-" + Math.floor(100000 + Math.random() * 900000);
+      const waMsg = [
+        "NEW SERVICE REQUEST — Techvick Computers",
+        `Ticket: ${ticketId}`,
+        `Customer: ${data.customer_name || data.customerName || "Customer"}`,
+        `Phone: ${data.customer_phone || data.customerPhone || "N/A"}`,
+        `Device: ${data.device_type || data.deviceType || "laptop"} ${data.brand || ""} ${data.model || ""}`.trim(),
+        `Issue: ${data.issue_description || data.issueDescription || "Service inspection requested"}`,
+        data.address ? `Address: ${data.address}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const waUrl = `https://wa.me/918807023322?text=${encodeURIComponent(waMsg)}`;
       const requests = getLocalServiceRequests();
       const newRequest = {
         _id: "srv-" + Date.now(),
@@ -697,6 +789,7 @@ export const servicesApi = {
         address: data.address || "",
         landmark: data.landmark || "",
         status: "submitted",
+        _offline: true,
         estimated_cost: 0,
         preferred_date:
           data.preferred_date || data.preferredDate || new Date().toISOString().split("T")[0],
@@ -709,7 +802,10 @@ export const servicesApi = {
         success: true,
         ticket_number: ticketId,
         service_request: newRequest,
-        message: `Your service request ${ticketId} has been booked!`,
+        whatsapp_alert_url: waUrl,
+        whatsapp_auto_enabled: false,
+        _source: "local_cache",
+        message: `Service request ${ticketId} saved locally (server waking up). Tap WhatsApp below to alert store instantly.`,
       };
     }
   },
@@ -737,15 +833,11 @@ export const servicesApi = {
   getAllAdmin: async (params = {}) => {
     try {
       const data = await api.get("/api/services/requests", { params });
-      if (data && data.service_requests && data.service_requests.length > 0) {
+      if (data && Array.isArray(data.service_requests)) {
         saveLocalServiceRequests(data.service_requests);
-        return data;
+        return { ...data, _source: "mongodb" };
       }
-      const local = getLocalServiceRequests();
-      if (local && local.length > 0) {
-        return { service_requests: local, total: local.length };
-      }
-      return data || { service_requests: [], total: 0 };
+      throw new Error("Invalid service requests response");
     } catch {
       let requests = getLocalServiceRequests();
       if (params.status_filter && params.status_filter !== "all") {
@@ -765,7 +857,7 @@ export const servicesApi = {
             (r.brand || "").toLowerCase().includes(q),
         );
       }
-      return { service_requests: requests, total: requests.length };
+      return { service_requests: requests, total: requests.length, _source: "local_cache" };
     }
   },
 

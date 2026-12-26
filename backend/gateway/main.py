@@ -109,10 +109,21 @@ async def root():
 
 @app.get("/health")
 async def health():
+    from common.whatsapp_notifier import is_auto_whatsapp_configured
+    db_connected = bool(getattr(Database, "is_connected", False))
+    counts = {}
+    if db_connected:
+        for col in ("products", "services_catalog", "service_requests", "orders", "contact_inquiries"):
+            try:
+                counts[col] = await Database.get_collection(col).count_documents({})
+            except Exception:
+                counts[col] = -1
     return {
         "status": "healthy",
         "service": "api-gateway",
-        "database": "connected" if getattr(Database, "is_connected", False) else "disconnected",
+        "database": "connected" if db_connected else "disconnected",
+        "whatsapp_auto_enabled": is_auto_whatsapp_configured(),
+        "collections": counts,
     }
 
 
